@@ -4,3 +4,6 @@
 .venv/
 __pycache__/
 .DS_Store
+
+# реальный inventory с IP и путём к ключу — не коммитим
+inventory/hosts.yml

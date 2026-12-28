@@ -1,0 +1,48 @@
+name: Ansible — подготовка ВМ
+
+# Запуск playbook из GitHub Actions (альтернатива запуску из WSL на локальной машине).
+# Секреты репозитория (Settings → Secrets and variables → Actions):
+#   VM_HOST    — публичный IP виртуальной машины
+#   VM_USER    — SSH-пользователь (ubuntu)
+#   VM_SSH_KEY — приватный SSH-ключ для доступа к ВМ
+
+on:
+  workflow_dispatch:
+
+jobs:
+  provision:
+    name: ansible-playbook playbooks/docker.yml
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Ansible
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install ansible-core
+
+      - name: Prepare SSH key and inventory
+        env:
+          VM_HOST: ${{ secrets.VM_HOST }}
+          VM_USER: ${{ secrets.VM_USER }}
+          VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VM_SSH_KEY" > ~/.ssh/yc_diploma
+          chmod 600 ~/.ssh/yc_diploma
+          ssh-keyscan -H "$VM_HOST" >> ~/.ssh/known_hosts
+          cat > inventory/hosts.yml <<EOF
+          all:
+            children:
+              app:
+                hosts:
+                  diploma-vm:
+                    ansible_host: $VM_HOST
+                    ansible_user: $VM_USER
+                    ansible_ssh_private_key_file: ~/.ssh/yc_diploma
+          EOF
+
+      - name: Run playbook
+        run: ansible-playbook playbooks/docker.yml

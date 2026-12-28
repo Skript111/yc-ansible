@@ -1,0 +1,152 @@
+---
+# Настройка виртуальной машины под деплой контейнерного приложения:
+#   1. установка Docker Engine + Compose plugin из официального репозитория Docker;
+#   2. запуск и автозагрузка сервиса docker;
+#   3. добавление пользователя в группу docker;
+#   4. каталог приложения /opt/app;
+#   5. скрипт /usr/local/bin/cr-login.sh — логин в Yandex Container Registry
+#      IAM-токеном сервисного аккаунта ВМ из metadata (ключи на диск не кладутся);
+#   6. проверка: версии docker/compose, тестовый контейнер hello-world.
+#
+# Запуск:
+#   ansible-playbook playbooks/docker.yml
+#   ansible-playbook playbooks/docker.yml --check --diff   # dry-run
+
+- name: Подготовка ВМ к деплою приложения (Docker + Compose + окружение)
+  hosts: app
+  become: true
+  gather_facts: true
+
+  vars:
+    app_dir: /opt/app
+    app_users:
+      - "{{ ansible_user | default('ubuntu') }}"
+    docker_compose_version_test: true
+
+  tasks:
+    - name: Обновить кеш apt
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Установить базовые пакеты
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - curl
+          - gnupg
+        state: present
+
+    - name: Создать каталог для ключей apt
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Скачать официальный GPG-ключ Docker
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Подключить репозиторий Docker
+      ansible.builtin.apt_repository:
+        repo: >-
+          deb [arch={{ 'amd64' if ansible_architecture == 'x86_64' else 'arm64' }}
+          signed-by=/etc/apt/keyrings/docker.asc]
+          https://download.docker.com/linux/ubuntu
+          {{ ansible_distribution_release }} stable
+        filename: docker
+        state: present
+
+    - name: Установить Docker Engine и Compose plugin
+      ansible.builtin.apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-buildx-plugin
+          - docker-compose-plugin
+        state: present
+        update_cache: true
+
+    - name: Запустить docker и включить автозагрузку
+      ansible.builtin.systemd_service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Добавить пользователя в группу docker
+      ansible.builtin.user:
+        name: "{{ item }}"
+        groups: docker
+        append: true
+      loop: "{{ app_users }}"
+
+    - name: Создать каталог приложения
+      ansible.builtin.file:
+        path: "{{ app_dir }}"
+        state: directory
+        owner: "{{ app_users[0] }}"
+        group: "{{ app_users[0] }}"
+        mode: "0755"
+
+    - name: Положить скрипт логина в Container Registry
+      ansible.builtin.copy:
+        dest: /usr/local/bin/cr-login.sh
+        owner: root
+        group: root
+        mode: "0755"
+        content: |
+          #!/usr/bin/env bash
+          # Логин в Yandex Container Registry от имени сервисного аккаунта,
+          # привязанного к ВМ. IAM-токен берётся из metadata-сервиса,
+          # секреты на диске ВМ не хранятся.
+          set -euo pipefail
+
+          TOKEN="$(curl -fsS -H 'Metadata-Flavor: Google' \
+            'http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token' \
+            | sed -E 's/.*"access_token"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')"
+
+          if [ -z "${TOKEN}" ]; then
+            echo "ERROR: не удалось получить IAM-токен из metadata-сервиса" >&2
+            exit 1
+          fi
+
+          printf '%s' "${TOKEN}" | docker login --username iam --password-stdin cr.yandex
+
+    - name: Проверить, что docker запущен
+      ansible.builtin.command: docker version
+      register: docker_version
+      changed_when: false
+      failed_when: >-
+        'Server:' not in docker_version.stdout
+        and 'Server:' not in docker_version.stderr
+
+    - name: Показать версию Docker
+      ansible.builtin.debug:
+        msg: "{{ docker_version.stdout_lines | select('match', '^(Server|Version)') | list }}"
+
+    - name: Проверить docker compose plugin
+      ansible.builtin.command: docker compose version
+      register: compose_version
+      changed_when: false
+
+    - name: Показать версию docker compose
+      ansible.builtin.debug:
+        msg: "{{ compose_version.stdout }}"
+
+    - name: Запустить тестовый контейнер hello-world
+      ansible.builtin.command: docker run --rm hello-world
+      register: hello_world
+      changed_when: false
+
+    - name: Проверить успешный запуск тестового контейнера
+      ansible.builtin.assert:
+        that:
+          - "'Hello from Docker' in hello_world.stdout"
+        success_msg: "Тестовый контейнер hello-world успешно запущен"

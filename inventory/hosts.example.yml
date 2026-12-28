@@ -1,0 +1,14 @@
+# Пример inventory. Скопируйте в inventory/hosts.yml и подставьте свой IP
+# (берётся из вывода `terraform output vm_external_ip` репозитория yc-terraform):
+#   cp inventory/hosts.example.yml inventory/hosts.yml
+# inventory/hosts.yml исключён из git (.gitignore).
+
+all:
+  children:
+    app:
+      hosts:
+        diploma-vm:
+          ansible_host: 51.250.86.16
+          ansible_user: ubuntu
+          # Приватный ключ, парный публичному ~/.ssh/yc_diploma.pub
+          ansible_ssh_private_key_file: ~/.ssh/yc_diploma
